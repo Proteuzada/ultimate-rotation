@@ -162,6 +162,26 @@ public class GuidePlaybackTests
         Assert.False(playback.IsCrossed(0));
     }
 
+    [Fact]
+    public void CatchLogMovesForwardWithoutMarkingTheGap()
+    {
+        var playback = new GuidePlayback(
+        [
+            Step(0, 10, "Broil", offset: 0),
+            Step(1, 20, "Assize", offset: 2_500),
+            Step(2, 30, "Broil", offset: 60_000),
+        ]);
+
+        playback.CatchLog(2);
+        Assert.Equal(2, playback.Index);
+        Assert.False(playback.IsCrossed(0));
+        Assert.False(playback.IsCrossed(1));
+        Assert.False(playback.WaitingForFirstSkill);
+
+        playback.CatchLog(1);
+        Assert.Equal(2, playback.Index);
+    }
+
     private static GuideStep Step(int index, uint actionId, string name, uint adjusted = 0, double offset = 0, int phase = 1)
         => new(index, actionId, name, StepKind.Gcd, phase, phase == 1 ? "Pull" : "Phase 2", offset)
         {

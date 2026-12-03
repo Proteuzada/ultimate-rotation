@@ -52,6 +52,12 @@ internal sealed class GuideSnapshot
 
     public bool OpenerTraining { get; init; }
 
+    public uint KeyFakeActionId { get; init; }
+
+    public string KeyFakeName { get; init; } = string.Empty;
+
+    public bool KeyFakeVisible { get; init; }
+
     public IReadOnlyList<ActionChoice> Actions { get; init; } = [];
 }
 
@@ -109,6 +115,10 @@ internal sealed class GuideController : IDisposable
     private readonly PartPace pace = new();
     private bool dummyPractice;
     private bool openerTraining;
+    private uint ignoreCastId;
+    private uint pressedActionId;
+    private string pressedActionName = string.Empty;
+    private DateTime? pressedAtUtc;
     private GuidePlayback? parsePlayback;
     private string parseTitle = string.Empty;
     private string parseStatus = string.Empty;
@@ -177,6 +187,12 @@ internal sealed class GuideController : IDisposable
                 ShowSkills = this.showSkills,
                 SkillsDetached = this.skillsDetached,
                 OpenerTraining = this.openerTraining,
+                KeyFakeActionId = this.pressedActionId,
+                KeyFakeName = this.pressedActionName,
+                KeyFakeVisible = this.autoRotation
+                    && this.pressedAtUtc is { } pressedAt
+                    && (DateTime.UtcNow - pressedAt).TotalSeconds < 1.5
+                    && (this.pressedActionId != 0 || !string.IsNullOrEmpty(this.pressedActionName)),
                 Actions = ActionMenu.Build(
                     this.jobSpec,
                     this.logActions,
@@ -643,12 +659,19 @@ internal sealed class GuideController : IDisposable
     /// Leaving that territory or leaving combat resets the guide. Pressing a step is separate
     /// and only happens when automatic rotation is on.
     /// </summary>
-    public DutySync SyncDuty(uint territoryType, bool inCombat, bool strikingDummy, DateTime utcNow)
+    public DutySync SyncDuty(
+        uint territoryType,
+        bool inCombat,
+        bool strikingDummy,
+        bool countdownShowing,
+        float countdownRemaining,
+        DateTime utcNow)
     {
+        var countdownHolding = CountdownGate.HoldsThePull(countdownShowing, countdownRemaining);
         lock (this.gate)
         {
             if (this.openerTraining)
-                return this.SyncOpenerPractice(territoryType, inCombat, strikingDummy, utcNow);
+                return this.SyncOpenerPractice(territoryType, inCombat, strikingDummy, countdownHolding, utcNow);
 
             var selected = UltimateCatalog.GetOrFirst(this.encounterId);
             var inSelectedZone = territoryType != 0 && territoryType == selected.TerritoryId;
@@ -656,7 +679,7 @@ internal sealed class GuideController : IDisposable
             if (!inSelectedZone)
             {
                 if ((this.autoRotation || this.startOnCountdown) && strikingDummy)
-                    return this.SyncDummy(utcNow, inCombat);
+                    return this.SyncDummy(utcNow, inCombat, countdownHolding);
 
                 if (!this.inDutyZone && !this.pullActive && !this.dummyPractice)
                     return DutySync.None;
@@ -693,6 +716,12 @@ internal sealed class GuideController : IDisposable
             if (this.CountdownExpired(utcNow))
                 return this.playback is null ? DutySync.None : DutySync.Reset;
 
+            if (inCombat && !this.pullActive && countdownHolding)
+            {
+                this.dutyStatus = "Countdown is running. The rotation waits for the end of the 1, even if the boss is targeted.";
+                return DutySync.None;
+            }
+
             if (inCombat && !this.pullActive)
             {
                 this.pullActive = true;
@@ -704,7 +733,7 @@ internal sealed class GuideController : IDisposable
                 this.dutyStatus = this.playback is null
                     ? $"In {selected.EnglishName}. Load a guide to follow the pull."
                     : this.autoRotation
-                        ? "Following the pull. Automatic rotation is on."
+                        ? "Following the pull. Each cast waits for its log time."
                         : "Following the pull.";
                 return this.playback is null ? DutySync.None : DutySync.PullStarted;
             }
@@ -732,7 +761,7 @@ internal sealed class GuideController : IDisposable
     /// Practices the opener in the selected ultimate or on a striking dummy.
     /// The clock can start, but the index is not snapped to the fight time and a wipe does not reset it.
     /// </summary>
-    private DutySync SyncOpenerPractice(uint territoryType, bool inCombat, bool strikingDummy, DateTime utcNow)
+    private DutySync SyncOpenerPractice(uint territoryType, bool inCombat, bool strikingDummy, bool countdownHolding, DateTime utcNow)
     {
         var selected = UltimateCatalog.GetOrFirst(this.encounterId);
         var inSelectedZone = territoryType != 0 && territoryType == selected.TerritoryId;
@@ -785,6 +814,12 @@ internal sealed class GuideController : IDisposable
             return DutySync.None;
         }
 
+        if (inCombat && !this.pullActive && countdownHolding)
+        {
+            this.dutyStatus = "Countdown is running. The opener waits for the end of the 1, even if the boss is targeted.";
+            return DutySync.None;
+        }
+
         if (inCombat && !this.pullActive)
         {
             this.pullActive = true;
@@ -818,7 +853,7 @@ internal sealed class GuideController : IDisposable
         return DutySync.None;
     }
 
-    private DutySync SyncDummy(DateTime utcNow, bool inCombat)
+    private DutySync SyncDummy(DateTime utcNow, bool inCombat, bool countdownHolding)
     {
         if (!this.dummyPractice)
         {
@@ -831,6 +866,12 @@ internal sealed class GuideController : IDisposable
 
         if (this.CountdownExpired(utcNow))
             return this.playback is null ? DutySync.None : DutySync.Reset;
+
+        if (inCombat && !this.pullActive && countdownHolding)
+        {
+            this.dutyStatus = "Countdown is running. The rotation waits for the end of the 1.";
+            return DutySync.None;
+        }
 
         if (inCombat && !this.pullActive)
         {
@@ -956,7 +997,7 @@ internal sealed class GuideController : IDisposable
                 return;
 
             elapsed = (utcNow - this.pullStartedUtc!.Value).TotalMilliseconds;
-            this.EnterCurrentPart(elapsed);
+            this.FollowLog(elapsed);
             steps = this.playback!.Steps;
             step = this.playback.Current;
             if (step is null)
@@ -985,7 +1026,21 @@ internal sealed class GuideController : IDisposable
             animation,
             gcdRemain);
         if (decision.PressIndex != step.Index)
+        {
+            this.NoteDowntime(step, elapsed);
             return;
+        }
+
+        if (BossMissing(step))
+        {
+            lock (this.gate)
+            {
+                if (this.playback?.Current?.Index == step.Index)
+                    this.dutyStatus = "No boss. Nothing is pressed until the next cast on the log.";
+            }
+
+            return;
+        }
 
         var (attempt, pressedId) = this.ChooseAttempt(potion, drink, spec, step, actionId, elapsed);
 
@@ -1000,6 +1055,7 @@ internal sealed class GuideController : IDisposable
                 this.queuedActionId = LocalPlayerAction.LastSentId != 0
                     ? LocalPlayerAction.LastSentId
                     : pressedId;
+                this.NotePress(this.queuedActionId, current.Name, utcNow);
                 this.mismatch = false;
                 return;
             }
@@ -1020,6 +1076,122 @@ internal sealed class GuideController : IDisposable
             // The cast already happened and the hook did not move the index.
             // Potions never reach the hook. A combat cast the hook saw returned above.
             this.pace.NoteLate(elapsed, current.OffsetMs);
+            this.NotePress(pressedId != 0 ? pressedId : current.ActionId, current.Name, utcNow);
+            this.playback.Skip();
+            this.mismatch = false;
+        }
+    }
+
+    /// <summary>
+    /// Ninja and Samurai pre-pull casts use the countdown as the log clock.
+    /// A step at -4000 ms is pressed when about four seconds remain. Pull casts stay unpressed.
+    /// </summary>
+    public void ExecutePrepull(bool countdownShowing, float remainingSeconds, DateTime utcNow)
+    {
+        if (!countdownShowing || remainingSeconds <= 0f)
+            return;
+
+        var released = false;
+        var waitingId = 0u;
+        lock (this.gate)
+        {
+            if (!this.CanPrepull)
+                return;
+
+            if (this.stepQueued)
+            {
+                released = true;
+                waitingId = this.queuedActionId;
+            }
+        }
+
+        if (released)
+        {
+            var stillQueued = LocalPlayerAction.IsQueued(waitingId);
+            lock (this.gate)
+            {
+                if (!this.stepQueued)
+                    return;
+
+                if (stillQueued)
+                    return;
+
+                this.stepQueued = false;
+                this.queuedActionId = 0;
+            }
+        }
+
+        GuideStep? step = null;
+        IReadOnlyList<GuideStep>? steps = null;
+        var elapsed = -remainingSeconds * 1000d;
+        var drink = false;
+        string? spec = null;
+        var queue = false;
+        lock (this.gate)
+        {
+            if (!this.CanPrepull || this.stepQueued || this.playback is null)
+                return;
+
+            this.FollowLog(elapsed);
+            steps = this.playback.Steps;
+            step = this.playback.Current;
+            if (step is null || step.OffsetMs >= 0)
+                return;
+
+            this.dutyStatus = "Pre-opener. This cast waits for its time on the log, before the pull.";
+            drink = this.useGemdraught;
+            spec = this.jobSpec;
+            queue = this.queueButtonPresses;
+        }
+
+        if (step is null || steps is null)
+            return;
+
+        var actionId = step.AdjustedActionId != 0 ? step.AdjustedActionId : step.ActionId;
+        var potion = Gemdraughts.IsStep(step.Name);
+        var animation = potion ? 0 : LocalPlayerAction.AnimationLockMs();
+        var gcdRemain = potion ? 0 : LocalPlayerAction.WeaponRemainMs();
+        if (!potion && step.Kind == StepKind.Gcd)
+            gcdRemain = Math.Max(gcdRemain, LocalPlayerAction.RecastRemainingMs(actionId));
+        var decision = RotationQueue.Decide(
+            steps,
+            step.Index,
+            elapsed,
+            LocalPlayerAction.SlotOccupied(),
+            queue && !potion,
+            animation,
+            gcdRemain);
+        if (decision.PressIndex != step.Index || BossMissing(step))
+            return;
+
+        var (attempt, pressedId) = this.ChooseAttempt(potion, drink, spec, step, actionId, elapsed);
+        lock (this.gate)
+        {
+            if (this.playback?.Current is not { } current || current.Index != step.Index || current.OffsetMs >= 0)
+                return;
+
+            if (attempt == ActionAttempt.Queued)
+            {
+                this.stepQueued = true;
+                this.queuedActionId = LocalPlayerAction.LastSentId != 0
+                    ? LocalPlayerAction.LastSentId
+                    : pressedId;
+                this.NotePress(this.queuedActionId, current.Name, utcNow);
+                this.mismatch = false;
+                return;
+            }
+
+            if (attempt == ActionAttempt.Blocked)
+                return;
+
+            if (attempt == ActionAttempt.Impossible)
+            {
+                this.playback.Skip();
+                this.mismatch = false;
+                return;
+            }
+
+            this.NotePress(pressedId != 0 ? pressedId : current.ActionId, current.Name, utcNow);
             this.playback.Skip();
             this.mismatch = false;
         }
@@ -1056,10 +1228,21 @@ internal sealed class GuideController : IDisposable
                 return;
             }
 
+            if (this.ignoreCastId != 0
+                && (actionId == this.ignoreCastId || adjustedActionId == this.ignoreCastId)
+                && this.playback.Current is { } waiting
+                && !waiting.Matches(actionId, adjustedActionId))
+            {
+                this.ignoreCastId = 0;
+                this.mismatch = false;
+                return;
+            }
+
             if (this.IsOwnCast(actionId, adjustedActionId))
             {
                 this.stepQueued = false;
                 this.queuedActionId = 0;
+                this.ignoreCastId = 0;
                 this.playback.Skip();
                 this.mismatch = false;
                 return;
@@ -1168,6 +1351,13 @@ internal sealed class GuideController : IDisposable
     private bool CanPress
         => (this.autoRotation || this.countdownPull) && this.pullActive && this.playback is not null && this.pullStartedUtc is not null;
 
+    private bool CanPrepull
+        => this.autoRotation
+           && !this.pullActive
+           && this.playback is not null
+           && (this.inDutyZone || this.dummyPractice)
+           && RotationQueue.IsPrepullJob(this.jobSpec);
+
     private void ClearPull()
     {
         this.pullActive = false;
@@ -1176,30 +1366,66 @@ internal sealed class GuideController : IDisposable
         this.pullStartedUtc = null;
         this.stepQueued = false;
         this.queuedActionId = 0;
+        this.ignoreCastId = 0;
         this.pace.Reset();
     }
 
     /// <summary>
-    /// Moves to the first step of a part once the fight clock reaches that part.
-    /// A part that is still early stays ahead of the index. The first visit to a
-    /// part anchors its timing so a previous delay does not dump every skill in it.
+    /// Leaves a cast that is already more than a second late and waits on the next log time.
+    /// The gap itself is not pressed through, and missed steps are not marked with an X.
     /// </summary>
-    private void EnterCurrentPart(double elapsedMs)
+    private void FollowLog(double elapsedMs)
     {
         if (this.playback is null)
             return;
 
-        if (!this.playback.WaitingForFirstSkill)
+        var before = this.playback.Index;
+        var landed = RotationQueue.IndexOnLog(this.playback.Steps, before, elapsedMs);
+        if (this.stepQueued && landed > before)
+            this.ignoreCastId = this.queuedActionId;
+
+        this.playback.CatchLog(landed);
+        if (this.playback.Index != before)
         {
-            var enter = this.playback.PartIndexAt(elapsedMs);
-            while (this.playback.Index < enter && !this.playback.IsComplete)
-                this.playback.Skip();
+            this.stepQueued = false;
+            this.queuedActionId = 0;
         }
 
         if (this.playback.Current is not { } step)
             return;
 
         this.pace.ObserveStep(elapsedMs, step.Index, this.playback.CurrentStartsPart, step.OffsetMs);
+    }
+
+    private void NoteDowntime(GuideStep step, double elapsed)
+    {
+        if (step.OffsetMs - elapsed < RotationQueue.DowntimeNoticeMs)
+            return;
+
+        lock (this.gate)
+        {
+            if (this.playback?.Current?.Index == step.Index)
+                this.dutyStatus = "Downtime. Nothing is pressed until the next cast on the log.";
+        }
+    }
+
+    private void NotePress(uint actionId, string name, DateTime utcNow)
+    {
+        this.pressedActionId = actionId;
+        this.pressedActionName = string.IsNullOrWhiteSpace(name) ? "Skill" : name;
+        this.pressedAtUtc = utcNow;
+    }
+
+    private static bool BossMissing(GuideStep step)
+    {
+        if (Gemdraughts.IsStep(step.Name) || step.ActionId == 0)
+            return false;
+
+        var id = step.AdjustedActionId != 0 ? step.AdjustedActionId : step.ActionId;
+        if (!GameActions.TryDescribeTarget(id, Plugin.DataManager, out var kind))
+            return false;
+
+        return kind == ActionTargetKind.Hostile && !LocalPlayerAction.HasHostileTarget();
     }
 
     private bool CountdownExpired(DateTime utcNow)

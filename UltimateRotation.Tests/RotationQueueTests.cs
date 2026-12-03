@@ -104,6 +104,48 @@ public class RotationQueueTests
     }
 
     [Fact]
+    public void DowntimeStaysOnTheNextCastInsteadOfReplayingTheLastOne()
+    {
+        var steps = Sample();
+
+        Assert.Equal(3, RotationQueue.IndexOnLog(steps, 0, 10_000));
+        var duringGap = RotationQueue.Decide(steps, 3, elapsedMs: 10_000, slotOccupied: false, queueEarly: true, animationLockMs: 0, gcdRemainMs: 0);
+        Assert.Null(duringGap.PressIndex);
+
+        var atLogTime = RotationQueue.Decide(steps, 3, elapsedMs: 60_000, slotOccupied: false, queueEarly: true, animationLockMs: 0, gcdRemainMs: 400);
+        Assert.Equal(3, atLogTime.PressIndex);
+    }
+
+    [Fact]
+    public void ACastInsideTheLateWindowStaysCurrent()
+    {
+        var steps = Sample();
+        Assert.Equal(0, RotationQueue.IndexOnLog(steps, 0, 800));
+        Assert.Equal(2, RotationQueue.IndexOnLog(steps, 0, 1_700));
+    }
+
+    [Fact]
+    public void PrepullFollowsCountdownTimeForNinjaAndSamurai()
+    {
+        var steps = new[]
+        {
+            Step(0, "Ten", StepKind.OffGcd, phase: 1, offset: -8_000),
+            Step(1, "Chi", StepKind.OffGcd, phase: 1, offset: -6_000),
+            Step(2, "Suiton", StepKind.Gcd, phase: 1, offset: -1_500),
+            Step(3, "Spinning Edge", StepKind.Gcd, phase: 1, offset: 0),
+        };
+
+        Assert.Equal(0, RotationQueue.IndexOnLog(steps, 0, -9_000));
+        Assert.Equal(1, RotationQueue.IndexOnLog(steps, 0, -6_500));
+        Assert.Equal(2, RotationQueue.IndexOnLog(steps, 0, -2_000));
+        Assert.Equal(3, RotationQueue.IndexOnLog(steps, 0, 0));
+        Assert.True(RotationQueue.IsPrepullJob("Ninja"));
+        Assert.True(RotationQueue.IsPrepullJob("Samurai"));
+        Assert.False(RotationQueue.IsPrepullJob("White Mage"));
+        Assert.False(RotationQueue.IsPrepullJob(null));
+    }
+
+    [Fact]
     public void ALateSkillDoesNotMoveTheNextPart()
     {
         var pace = new PartPace();

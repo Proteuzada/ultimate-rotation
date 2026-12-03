@@ -41,11 +41,45 @@ public sealed class RotationQueue
     }
 
     /// <summary>
+    /// A cast this far past its log time is no longer pressed. The queue moves to the
+    /// next cast and waits for that cast's own time, so a downtime gap is not filled in.
+    /// </summary>
+    public const double LateWindowMs = 1_000;
+
+    /// <summary>A wait this long is downtime, not the gap between two GCDs.</summary>
+    public const double DowntimeNoticeMs = 8_000;
+
+    /// <summary>
     /// Stays on the current part until the next part's log time.
     /// Then returns the first step of that part, not a later skill whose timestamp has passed.
     /// </summary>
     public int IndexAt(int index, double elapsedMs)
         => IndexAt(this.Steps, index, elapsedMs);
+
+    /// <summary>
+    /// The step whose log time is still current. Steps more than <see cref="LateWindowMs"/>
+    /// past their timestamp are left behind. A later cast is not pressed until its own time.
+    /// </summary>
+    public static int IndexOnLog(IReadOnlyList<GuideStep> steps, int index, double elapsedMs)
+    {
+        if (steps.Count == 0)
+            return 0;
+
+        if (index < 0)
+            index = 0;
+
+        while (index < steps.Count && elapsedMs > steps[index].OffsetMs + LateWindowMs)
+            index++;
+
+        return index;
+    }
+
+    /// <summary>Ninja and Samurai press their pre-pull casts from the log before the pull.</summary>
+    public static bool IsPrepullJob(string? spec)
+    {
+        var name = JobCatalog.Find(spec)?.SpecName;
+        return name is "Ninja" or "Samurai";
+    }
 
     public static int IndexAt(IReadOnlyList<GuideStep> steps, int index, double elapsedMs)
     {

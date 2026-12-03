@@ -11,6 +11,13 @@ public sealed class CountdownGate
     /// <summary>Seconds of the "1" still left when the opener is pressed.</summary>
     public const float EndOfTheOneSeconds = 0.2f;
 
+    /// <summary>
+    /// The countdown is still on screen ahead of the pull. Combat or a targeted boss
+    /// must not start the clock while this is true.
+    /// </summary>
+    public static bool HoldsThePull(bool showing, float remainingSeconds)
+        => showing && remainingSeconds > EndOfTheOneSeconds;
+
     private bool sawTheOneComing;
     private bool started;
 

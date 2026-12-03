@@ -31,6 +31,7 @@ public sealed class Plugin : IDalamudPlugin
     private readonly ActionObserver observer;
     private readonly SetupWindow setup;
     private readonly SkillTimelineWindow skills;
+    private readonly KeyFakeWindow keyFake;
     private bool skillsWindowOpen;
 
     public Plugin()
@@ -39,9 +40,11 @@ public sealed class Plugin : IDalamudPlugin
         this.controller = new GuideController(configuration);
         this.setup = new SetupWindow(configuration, this.controller);
         this.skills = new SkillTimelineWindow(this.controller);
+        this.keyFake = new KeyFakeWindow(this.controller);
         this.windowSystem = new WindowSystem("UltimateRotation");
         this.windowSystem.AddWindow(this.setup);
         this.windowSystem.AddWindow(this.skills);
+        this.windowSystem.AddWindow(this.keyFake);
 
         CommandManager.AddHandler(CommandName, new CommandInfo(this.OnCommand)
         {
@@ -53,6 +56,7 @@ public sealed class Plugin : IDalamudPlugin
         });
 
         PluginInterface.UiBuilder.Draw += this.SyncSkillsWindow;
+        PluginInterface.UiBuilder.Draw += this.SyncKeyFake;
         PluginInterface.UiBuilder.Draw += this.windowSystem.Draw;
         PluginInterface.UiBuilder.OpenConfigUi += this.ToggleSetup;
         PluginInterface.UiBuilder.OpenMainUi += this.ToggleSetup;
@@ -64,6 +68,7 @@ public sealed class Plugin : IDalamudPlugin
     {
         Framework.Update -= this.OnFramework;
         PluginInterface.UiBuilder.Draw -= this.SyncSkillsWindow;
+        PluginInterface.UiBuilder.Draw -= this.SyncKeyFake;
         PluginInterface.UiBuilder.Draw -= this.windowSystem.Draw;
         PluginInterface.UiBuilder.OpenConfigUi -= this.ToggleSetup;
         PluginInterface.UiBuilder.OpenMainUi -= this.ToggleSetup;
@@ -78,13 +83,16 @@ public sealed class Plugin : IDalamudPlugin
     {
         var now = DateTime.UtcNow;
         var loaded = this.controller.Pump();
+        var showingCountdown = PullCountdown.TryRead(out var remaining);
         var sync = this.controller.SyncDuty(
             ClientState.TerritoryType,
             Condition[ConditionFlag.InCombat],
             StrikingDummy.IsCurrentTarget(),
+            showingCountdown,
+            remaining,
             now);
-        var showingCountdown = PullCountdown.TryRead(out var remaining);
         var countdown = this.controller.SyncCountdown(showingCountdown, remaining, now);
+        this.controller.ExecutePrepull(showingCountdown, remaining, now);
         this.controller.ExecuteDueStep(now);
 
         if (loaded || sync is DutySync.PullStarted or DutySync.DummyStarted || countdown == DutySync.CountdownStarted)
@@ -136,5 +144,12 @@ public sealed class Plugin : IDalamudPlugin
         this.skillsWindowOpen = open;
         if (this.skills.IsOpen != open)
             this.skills.IsOpen = open;
+    }
+
+    private void SyncKeyFake()
+    {
+        var open = this.controller.Snapshot().KeyFakeVisible;
+        if (this.keyFake.IsOpen != open)
+            this.keyFake.IsOpen = open;
     }
 }

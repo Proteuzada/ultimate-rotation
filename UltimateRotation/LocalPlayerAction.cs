@@ -156,6 +156,12 @@ internal static class LocalPlayerAction
         }
     }
 
+    public static bool HasHostileTarget()
+    {
+        var current = Plugin.TargetManager.Target;
+        return current != null && current.ObjectKind != ObjectKind.Pc && current.GameObjectId != 0;
+    }
+
     public static unsafe bool SlotOccupied()
     {
         try

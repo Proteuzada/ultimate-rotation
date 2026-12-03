@@ -42,6 +42,15 @@ public class CountdownGateTests
     }
 
     [Fact]
+    public void CountdownAboveTheEndOfTheOneHoldsThePull()
+    {
+        Assert.True(CountdownGate.HoldsThePull(true, 5f));
+        Assert.True(CountdownGate.HoldsThePull(true, 0.21f));
+        Assert.False(CountdownGate.HoldsThePull(true, CountdownGate.EndOfTheOneSeconds));
+        Assert.False(CountdownGate.HoldsThePull(false, 5f));
+    }
+
+    [Fact]
     public void LaterCountdownCanStartAgain()
     {
         var gate = new CountdownGate();

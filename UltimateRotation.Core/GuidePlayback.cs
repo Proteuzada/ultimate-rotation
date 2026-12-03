@@ -140,6 +140,21 @@ public sealed class GuidePlayback
             this.firstSkillUsed = true;
     }
 
+    /// <summary>
+    /// Moves forward to the step that is still on the log clock.
+    /// Missed steps are not marked. The queue does not jump backward.
+    /// </summary>
+    public void CatchLog(int index)
+    {
+        if (index <= this.Index)
+            return;
+
+        if (index > this.OpenerIndex)
+            this.firstSkillUsed = true;
+
+        this.Index = index > this.steps.Count ? this.steps.Count : index;
+    }
+
     public void Back()
     {
         if (this.Index > 0)
