@@ -22,8 +22,7 @@ internal sealed class KeyFakeWindow : Window
             | ImGuiWindowFlags.NoInputs
             | ImGuiWindowFlags.NoNav
             | ImGuiWindowFlags.AlwaysAutoResize
-            | ImGuiWindowFlags.NoFocusOnAppearing
-            | ImGuiWindowFlags.NoBringToFrontOnAppearing;
+            | ImGuiWindowFlags.NoFocusOnAppearing;
     }
 
     public override void PreDraw()

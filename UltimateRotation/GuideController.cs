@@ -126,6 +126,8 @@ internal sealed class GuideController : IDisposable
     private readonly HashSet<uint> enabledMitigations;
     private List<LogAction> logActions = [];
     private bool sawGemdraught;
+    private bool drankGemdraught;
+    private bool playingUltimate;
 
     public GuideController(Configuration configuration)
     {
@@ -647,7 +649,9 @@ internal sealed class GuideController : IDisposable
             this.guideTitle = title;
             this.AlignToActivePull();
             if (this.autoRotation && this.pullActive)
-                this.dutyStatus = "Following the pull. Automatic rotation is on.";
+                this.dutyStatus = this.inDutyZone && !this.dummyPractice
+                    ? "The Ultimate module is playing this job's rotation. The loaded parse is not followed."
+                    : "Following the pull. Automatic rotation is on.";
         }
 
         return steps.Count > 0 && announce;
@@ -730,10 +734,10 @@ internal sealed class GuideController : IDisposable
                 this.pullStartedUtc = utcNow;
                 this.mismatch = false;
                 this.AlignToActivePull(utcNow);
-                this.dutyStatus = this.playback is null
-                    ? $"In {selected.EnglishName}. Load a guide to follow the pull."
-                    : this.autoRotation
-                        ? "Following the pull. Each cast waits for its log time."
+                this.dutyStatus = this.autoRotation
+                    ? "The Ultimate module is playing this job's rotation. The loaded parse is not followed."
+                    : this.playback is null
+                        ? $"In {selected.EnglishName}. Load a guide to follow the pull."
                         : "Following the pull.";
                 return this.playback is null ? DutySync.None : DutySync.PullStarted;
             }
@@ -954,6 +958,23 @@ internal sealed class GuideController : IDisposable
     /// </summary>
     public void ExecuteDueStep(DateTime utcNow)
     {
+        var module = false;
+        lock (this.gate)
+        {
+            module = this.autoRotation
+                && this.inDutyZone
+                && !this.dummyPractice
+                && !this.openerTraining
+                && this.pullActive;
+            this.playingUltimate = module;
+        }
+
+        if (module)
+        {
+            this.ExecuteUltimate(utcNow);
+            return;
+        }
+
         var released = false;
         var waitingId = 0u;
         lock (this.gate)
@@ -1080,6 +1101,149 @@ internal sealed class GuideController : IDisposable
             this.playback.Skip();
             this.mismatch = false;
         }
+    }
+
+    /// <summary>
+    /// In the selected ultimate, automatic rotation plays the job's own priority.
+    /// With no boss it presses nothing, so cooldowns are not spent through downtime.
+    /// The loaded parse is not moved by these presses.
+    /// </summary>
+    private void ExecuteUltimate(DateTime utcNow)
+    {
+        var released = false;
+        var waitingId = 0u;
+        lock (this.gate)
+        {
+            if (!this.playingUltimate)
+                return;
+
+            if (this.stepQueued)
+            {
+                released = true;
+                waitingId = this.queuedActionId;
+            }
+        }
+
+        if (released)
+        {
+            var stillQueued = LocalPlayerAction.IsQueued(waitingId);
+            lock (this.gate)
+            {
+                if (!this.playingUltimate || !this.stepQueued)
+                    return;
+
+                if (stillQueued)
+                    return;
+
+                this.stepQueued = false;
+                this.queuedActionId = 0;
+            }
+        }
+
+        if (!LocalPlayerAction.HasHostileTarget())
+        {
+            lock (this.gate)
+            {
+                if (this.playingUltimate)
+                    this.dutyStatus = "Downtime. The Ultimate module presses nothing, so the rotation does not drift.";
+            }
+
+            return;
+        }
+
+        string? spec;
+        var drink = false;
+        var alreadyDrank = false;
+        lock (this.gate)
+        {
+            if (!this.playingUltimate || this.stepQueued)
+                return;
+
+            spec = this.jobSpec;
+            drink = this.useGemdraught;
+            alreadyDrank = this.drankGemdraught;
+        }
+
+        if (string.IsNullOrWhiteSpace(spec) || !UltimateModule.HasRotation(spec))
+        {
+            lock (this.gate)
+            {
+                if (this.playingUltimate)
+                    this.dutyStatus = "Pick a job on the Parses page. The Ultimate module plays that job's rotation.";
+            }
+
+            return;
+        }
+
+        var animation = LocalPlayerAction.AnimationLockMs();
+        var gcdRemain = LocalPlayerAction.WeaponRemainMs();
+        var casting = LocalPlayerAction.IsCasting();
+        if (drink && !alreadyDrank && animation <= 0 && !casting && gcdRemain > UltimateModule.GcdQueueMs)
+        {
+            var potion = GemdraughtUse.Use(Gemdraughts.StatFor(null, spec));
+            if (potion is ActionAttempt.Used or ActionAttempt.Queued)
+            {
+                lock (this.gate)
+                {
+                    if (!this.playingUltimate)
+                        return;
+
+                    this.drankGemdraught = true;
+                    this.NotePress(0, "Gemdraught", utcNow);
+                    this.dutyStatus = "The Ultimate module is playing this job's rotation.";
+                }
+
+                return;
+            }
+        }
+
+        var choice = UltimateModule.Choose(
+            spec,
+            hasBoss: true,
+            animationLockMs: animation,
+            gcdRemainMs: gcdRemain,
+            casting: casting,
+            id => ModuleReady(id, gcdRemain));
+
+        lock (this.gate)
+        {
+            if (this.playingUltimate)
+                this.dutyStatus = "The Ultimate module is playing this job's rotation. The loaded parse is not followed.";
+        }
+
+        if (choice is not { } cast)
+            return;
+
+        var attempt = LocalPlayerAction.Consider(cast.ActionId);
+        lock (this.gate)
+        {
+            if (!this.playingUltimate)
+                return;
+
+            if (attempt is not (ActionAttempt.Used or ActionAttempt.Queued))
+                return;
+
+            var pressed = LocalPlayerAction.LastSentId != 0 ? LocalPlayerAction.LastSentId : cast.ActionId;
+            this.NotePress(pressed, cast.Name, utcNow);
+            this.mismatch = false;
+            if (attempt == ActionAttempt.Queued)
+            {
+                this.stepQueued = true;
+                this.queuedActionId = pressed;
+            }
+        }
+    }
+
+    private static bool ModuleReady(uint actionId, double gcdRemainMs)
+    {
+        var state = LocalPlayerAction.Availability(actionId);
+        if (state == StepAvailability.Press)
+            return true;
+
+        if (state != StepAvailability.Hold || gcdRemainMs is <= 0 or > UltimateModule.GcdQueueMs)
+            return false;
+
+        return LocalPlayerAction.RecastRemainingMs(actionId) <= UltimateModule.GcdQueueMs;
     }
 
     /// <summary>
@@ -1219,6 +1383,21 @@ internal sealed class GuideController : IDisposable
 
         lock (this.gate)
         {
+            if (this.playingUltimate)
+            {
+                if (this.IsOwnCast(actionId, adjustedActionId)
+                    || actionId == LocalPlayerAction.LastSentId
+                    || adjustedActionId == LocalPlayerAction.LastSentId)
+                {
+                    this.stepQueued = false;
+                    this.queuedActionId = 0;
+                    this.ignoreCastId = 0;
+                    this.mismatch = false;
+                }
+
+                return;
+            }
+
             if (this.playback is null || this.playback.IsComplete)
                 return;
 
@@ -1367,6 +1546,7 @@ internal sealed class GuideController : IDisposable
         this.stepQueued = false;
         this.queuedActionId = 0;
         this.ignoreCastId = 0;
+        this.drankGemdraught = false;
         this.pace.Reset();
     }
 

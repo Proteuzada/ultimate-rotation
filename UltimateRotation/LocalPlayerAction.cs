@@ -156,6 +156,21 @@ internal static class LocalPlayerAction
         }
     }
 
+    public static bool IsCasting()
+    {
+        try
+        {
+            var player = Plugin.Objects.LocalPlayer;
+            return player != null
+                && player.TotalCastTime > 0.05f
+                && player.CurrentCastTime + 0.05f < player.TotalCastTime;
+        }
+        catch
+        {
+            return false;
+        }
+    }
+
     public static bool HasHostileTarget()
     {
         var current = Plugin.TargetManager.Target;
